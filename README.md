@@ -1,6 +1,50 @@
-Windows PowerShell 기준입니다. Docker Desktop이 실행되면 터미널 탭 두 개를 열어 아래 순서로 시작하세요. 각 명령 블록은 어느 폴더에서든 실행할 수 있습니다.
+Windows PowerShell 기준입니다. 처음 개발하는 PC는 0번에서 환경을 구축하고, 이미 준비된 PC는 1번부터 진행하세요.
+
+## 0. 최초 개발 환경 구축
+
+### 설치 및 초기 설정
+
+[setup.ps1](./setup.ps1)을 사용하면 Windows에서 개발 도구 설치부터 프로젝트 초기 설정까지 한 번에 진행할 수 있습니다.
+
+- **개발 환경** · Git, Node.js 26, npm, Java JDK 21, WSL 2, Docker Desktop, VS Code
+- **프로젝트 설정** · GitHub Clone(저장소가 없는 경우), 프론트엔드 패키지 설치 및 빌드, Gradle Wrapper 실행 및 백엔드 컴파일
+- **데이터베이스 설정** · 누락된 `.env` 생성, PostgreSQL 17 실행, SQL 연결 테스트
+- **안전한 재실행** · 이미 설치된 도구는 확인하고 건너뛰며 기존 `.env`와 DB 볼륨은 보존합니다. 실패한 단계에서 중단되며 npm 패키지는 `npm ci`로 다시 설치합니다.
+
+Windows의 Winget(App Installer)이 필요합니다. 시스템 드라이브에는 40GB 이상의 여유 공간을 권장합니다.
+
+저장소를 Clone한 상태라면 프로젝트 최상위 폴더에서 실행합니다.
+
+```powershell
+Set-Location "$HOME\Cooking_Recipe"
+powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\setup.ps1
+```
+
+Git이 없는 새 PC에서는 GitHub에서 [setup.ps1](./setup.ps1)을 다운로드한 후 파일 내용을 검토하고 Windows PowerShell에서 실행합니다. 아래 예시는 다운로드 폴더에 저장한 경우입니다. 기존 프로젝트가 없으면 기본 경로인 `$HOME\Cooking_Recipe`에 Clone합니다.
+
+```powershell
+Unblock-File "$HOME\Downloads\setup.ps1"
+powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File "$HOME\Downloads\setup.ps1"
+```
+
+> **초기 설치** · WSL 설치, Docker Desktop 초기 설정, 관리자 권한 승인 또는 재부팅이 필요할 수 있습니다. 완료한 후 스크립트를 다시 실행하세요. 기존 Node.js가 버전 관리 도구로 설치되어 있거나 다른 상위 버전을 사용하는 경우 Node.js 26 환경을 선택한 뒤 다시 실행하세요. 기존 `.env` 파일이나 DB 볼륨을 자동으로 삭제하지 않습니다.
+
+### 실행 모드
+
+| 명령어 | 용도 |
+| --- | --- |
+| `.\setup.ps1` | 개발 도구 설치, 프로젝트 초기 설정, DB 실행 |
+| `.\setup.ps1 -Mode Check` | 개발 도구 및 버전 확인 (설치하지 않음) |
+| `.\setup.ps1 -Mode Tools` | 개발 도구 설치 및 검증 |
+| `.\setup.ps1 -Mode Project` | 이미 설치된 도구로 프로젝트 초기 설정 및 DB 검증 |
+
+스크립트 실행이 완료되면 로그 경로가 출력됩니다. 설치나 구성이 실패하면 해당 단계의 오류를 확인하고 다시 실행합니다. `.env`는 Git에서 제외되며 초기 비밀번호는 자동 생성합니다. 비밀번호를 공유하거나 커밋하지 마세요. Spring Boot와 Vite 개발 서버는 자동 실행하지 않으므로 설치 완료 후 1번의 개발 시작 절차를 따릅니다.
+
+프로젝트 위치가 다르다면 `-ProjectPath "C:\dev\Cooking_Recipe"`를 지정하세요. 아래 개발 시작/종료 명령의 폴더 경로도 동일하게 변경합니다.
 
 ## 1. 개발 시작
+
+Docker Desktop이 실행되면 터미널 탭 두 개를 열어 아래 순서로 시작하세요. 각 명령 블록은 어느 폴더에서든 실행할 수 있습니다.
 
 ### 탭 1 · PostgreSQL → Spring Boot
 
@@ -112,7 +156,7 @@ Get-NetTCPConnection -State Listen -LocalPort 5173,8080,5432 -ErrorAction Silent
 
 ```powershell
 Set-Location "$HOME\Cooking_Recipe\frontend"
-npm.cmd install
+npm.cmd ci
 npm.cmd run dev
 ```
 
