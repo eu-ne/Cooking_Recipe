@@ -151,6 +151,65 @@ function Find-Java21 {
     }
     return $null
 }
+function Sync-JavaEnvironment {
+    param([string]$Jdk, [bool]$Persist)
+
+    $userHome = [Environment]::GetEnvironmentVariable('JAVA_HOME','User')
+    $machineHome = [Environment]::GetEnvironmentVariable('JAVA_HOME','Machine')
+    $storedHome = if ($userHome) { $userHome } else { $machineHome }
+    $homeForPath = $Jdk
+    $storedCompiler = $null
+    if ($storedHome) {
+        $storedHome = [Environment]::ExpandEnvironmentVariables($storedHome).Trim().Trim('"')
+        $storedCompiler = Join-Path $storedHome 'bin\javac.exe' -ErrorAction SilentlyContinue
+    }
+
+    if ($storedCompiler -and (Test-Path -LiteralPath $storedCompiler -PathType Leaf -ErrorAction SilentlyContinue)) {
+        $storedVersion = Get-NativeResult $storedCompiler @('-version')
+        if ($storedVersion.ExitCode -eq 0 -and $storedVersion.Output -match '^javac 21(?:\.|\s|$)') {
+            Write-Host '[OK] Persistent JAVA_HOME already points to JDK 21.'
+            $homeForPath = $storedHome
+        } else {
+            Write-Warning 'Existing JAVA_HOME points to another JDK. It was preserved; select Java 21 in each development terminal.'
+            Write-Host "For this terminal: set JAVA_HOME to $Jdk and add its bin directory to PATH."
+            return
+        }
+    } elseif ($Persist) {
+        [Environment]::SetEnvironmentVariable('JAVA_HOME',$Jdk,'User')
+        Write-Host '[OK] Saved JAVA_HOME in user environment variables.'
+    } else {
+        Write-Warning 'JAVA_HOME is not saved correctly for future terminals. Run -Mode Tools or -Mode Project to repair it.'
+    }
+
+    # Preserve the existing PATH and only append the JDK bin directory if
+    # neither the machine nor user PATH already contains a working Java.
+    $bin = Join-Path $homeForPath 'bin'
+    $machinePath = [Environment]::GetEnvironmentVariable('Path','Machine')
+    $userPath = [Environment]::GetEnvironmentVariable('Path','User')
+    foreach ($entry in ((@($machinePath,$userPath) -join ';') -split ';')) {
+        if ([string]::IsNullOrWhiteSpace($entry)) { continue }
+        $dir = [Environment]::ExpandEnvironmentVariables($entry.Trim().Trim('"'))
+        $java = Join-Path $dir 'java.exe' -ErrorAction SilentlyContinue
+        if ($java -and (Test-Path -LiteralPath $java -PathType Leaf -ErrorAction SilentlyContinue)) {
+            $version = Get-NativeResult $java @('-version')
+            if ($version.ExitCode -eq 0 -and $version.Output -match 'version "21(?:[."]|$)') {
+                Write-Host '[OK] Persistent PATH already contains Java 21.'
+            } else {
+                Write-Warning 'Persistent PATH already contains another Java. It was preserved; Gradle will use JAVA_HOME if it points to Java 21.'
+            }
+            return
+        }
+    }
+
+    if ($Persist) {
+        $newPath = (@($userPath,$bin) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }) -join ';'
+        [Environment]::SetEnvironmentVariable('Path',$newPath,'User')
+        Write-Host '[OK] Added JDK bin to user PATH for future terminals.'
+        Write-Host 'Restart PowerShell and fully restart VS Code after setup to load the saved environment.'
+    } else {
+        Write-Warning 'No Java executable on the saved PATH. Run -Mode Tools or -Mode Project to repair it.'
+    }
+}
 function Ensure-Java([bool]$Install) {
     $jdk = Find-Java21
     if (-not $jdk) {
@@ -159,8 +218,8 @@ function Ensure-Java([bool]$Install) {
         $jdk = Find-Java21
     }
     if (-not $jdk) { throw 'JDK 21 was not detected. Open a new PowerShell window and re-run.' }
-    # Use the selected JDK in this process without changing other projects'
-    # user/system environment settings.
+    # Use Java 21 for this setup process; persist only missing or invalid
+    # user environment settings outside Check mode.
     $env:JAVA_HOME = $jdk
     $env:Path = (Join-Path $jdk 'bin') + ';' + $env:Path
     $j = Get-NativeResult 'java.exe' @('-version')
@@ -171,6 +230,7 @@ function Ensure-Java([bool]$Install) {
     Write-Host $j.Output
     Write-Host $c.Output
     Write-Host "[OK] JAVA_HOME=$env:JAVA_HOME"
+    Sync-JavaEnvironment $jdk ($Mode -ne 'Check')
 }
 function Ensure-Wsl([bool]$Install) {
     $version = Get-NativeResult 'wsl.exe' @('--version')

@@ -29,6 +29,8 @@ powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File "$HOME\Downloads\s
 
 > **초기 설치** · WSL 설치, Docker Desktop 초기 설정, 관리자 권한 승인 또는 재부팅이 필요할 수 있습니다. 완료한 후 스크립트를 다시 실행하세요. 기존 Node.js가 버전 관리 도구로 설치되어 있거나 다른 상위 버전을 사용하는 경우 Node.js 26 환경을 선택한 뒤 다시 실행하세요. 기존 `.env` 파일이나 DB 볼륨을 자동으로 삭제하지 않습니다.
 
+> **Java 환경변수** · 설치 모드(`All`, `Tools`, `Project`)에서는 새 터미널에서도 Gradle을 실행할 수 있도록 누락되거나 잘못된 `JAVA_HOME` 및 사용자 `PATH` 설정을 보완합니다. 다른 정상적인 JDK 설정은 덮어쓰지 않고 안내합니다. `Check` 모드는 영구 환경변수를 변경하지 않습니다. 설정을 수정한 후에는 PowerShell을 다시 열고 VS Code도 완전히 종료한 뒤 재실행하세요.
+
 ### 실행 모드
 
 | 명령어 | 용도 |
