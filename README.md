@@ -1,3 +1,48 @@
+# Cooking Recipe
+
+## 프로젝트 소개
+
+직접 만든 요리 레시피를 기록하고 관리하며, 일반 방문자도
+자유롭게 레시피를 조회하고 검색할 수 있는 웹서비스입니다.
+
+두 명의 관리자가 레시피를 등록·수정·삭제하는 방식으로 운영하며,
+향후 유튜브 영상 분석을 통한 AI 레시피 생성 기능을 추가할 예정입니다.
+
+## 주요 기능 (개발 예정)
+
+- 레시피 목록 및 상세 조회
+- 요리명 및 재료 기반 검색
+- 관리자 로그인 및 접근 권한 관리
+- 레시피 등록·수정·삭제
+- 카테고리별 조회 및 이미지 관리
+- 유튜브 기반 AI 레시피 초안 생성
+
+## 기술 스택
+
+| 구분 | 기술 |
+| --- | --- |
+| Frontend | React, TypeScript, Vite, Tailwind CSS |
+| Backend | Java 21, Spring Boot, Spring Data JPA |
+| Database | PostgreSQL 17 |
+| Build | npm, Gradle |
+| Environment | Docker, WSL 2, PowerShell |
+| Version Control | Git, GitHub |
+
+## 개발 문서
+
+- [요구사항 정의서](./docs/requirements.md)
+
+## 개발 현황
+
+- [x] 초기 개발 환경 구축
+- [x] 개발 환경 구축 자동화 및 실행 검증
+- [ ] 요구사항 확정
+- [ ] 데이터베이스 설계
+- [ ] 백엔드 API 개발
+- [ ] 프론트엔드 구현
+- [ ] API 연동 및 통합 테스트
+- [ ] 배포
+
 Windows PowerShell 기준입니다. 처음 개발하는 PC는 0번에서 환경을 구축하고, 이미 준비된 PC는 1번부터 진행하세요.
 
 ## 0. 최초 개발 환경 구축
