@@ -203,6 +203,14 @@ Set-Location "$HOME\Cooking_Recipe\backend"
 
 새로운 Windows 계정에서는 Docker Desktop의 최초 실행 전 `docker compose`가 인식되지 않을 수 있습니다. `setup.ps1`은 Desktop을 먼저 실행한 다음 Compose를 확인하며, 필요한 경우 기존에 설치된 Compose 플러그인 경로를 사용자 Docker CLI 설정에 추가합니다. 기존 설정과 DB 볼륨은 유지합니다. 플러그인 파일을 찾지 못하는 경우 Docker Desktop의 설치 상태를 확인합니다.
 
+Docker Desktop 실행 파일은 존재하지만 Windows 설치 등록 정보(HKLM/HKCU)가 누락된 경우, 시작이 불가능할 수 있습니다. 자동화 스크립트는 이를 감지하면 중단합니다. 중요한 기존 Docker 데이터와 `.env`를 백업한 후 복구를 승인하려면 다음처럼 실행합니다. 설치 관리자를 다시 실행하되 자동 제거·초기화는 하지 않습니다.
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\setup.ps1 -RepairDockerDesktop
+```
+
+설치 관리자가 제거 또는 데이터 초기화를 요청하면 진행하지 말고 백업 상태를 확인합니다.
+
 Docker Desktop이 실행 중인지 확인하고 최근 로그를 읽습니다.
 
 ```powershell
