@@ -70,12 +70,13 @@ Windows PowerShell 기준입니다. 처음 개발하는 PC는 0번에서 환경�
 
 [setup.ps1](./setup.ps1)을 사용하면 Windows에서 개발 도구 설치부터 프로젝트 초기 설정까지 한 번에 진행할 수 있습니다.
 
-- **개발 환경** · Git, Node.js 26, npm, Java JDK 21, WSL 2, Docker Desktop, VS Code
+- **개발 환경** · WinGet 등록/복구, Git, Node.js 26, npm, Java JDK 21, WSL 2, Docker Desktop, VS Code
+- **계정 이전 대응** · 기본 설치 위치에서 아직 PATH에 없는 실행 파일을 찾아 현재 사용자 환경변수를 복구합니다.
 - **프로젝트 설정** · GitHub Clone(저장소가 없는 경우), 프론트엔드 패키지 설치 및 빌드, Gradle Wrapper 실행 및 백엔드 컴파일
 - **데이터베이스 설정** · 누락된 `.env` 생성, PostgreSQL 17 실행, SQL 연결 테스트
 - **안전한 재실행** · 이미 설치된 도구는 확인하고 건너뛰며 기존 `.env`와 DB 볼륨은 보존합니다. 실패한 단계에서 중단되며 npm 패키지는 `npm ci`로 다시 설치합니다.
 
-Windows의 Winget(App Installer)이 필요합니다. 시스템 드라이브에는 40GB 이상의 여유 공간을 권장합니다.
+인터넷에 연결된 Windows 11 PC를 기준으로 하며, WSL 2를 지원하는 하드웨어 가상화가 필요합니다. 시스템 드라이브에는 40GB 이상의 여유 공간을 권장합니다. WinGet(App Installer)이 누락되었을 때는 자동 등록 및 복구를 시도하며, 실패하면 Microsoft Store에서 App Installer를 설치하거나 업데이트한 뒤 다시 실행합니다.
 
 저장소를 Clone한 상태라면 프로젝트 최상위 폴더에서 실행합니다.
 
@@ -84,14 +85,14 @@ Set-Location "$HOME\Cooking_Recipe"
 powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\setup.ps1
 ```
 
-Git이 없는 새 PC에서는 GitHub에서 [setup.ps1](./setup.ps1)을 다운로드한 후 파일 내용을 검토하고 Windows PowerShell에서 실행합니다. 아래 예시는 다운로드 폴더에 저장한 경우입니다. 기존 프로젝트가 없으면 기본 경로인 `$HOME\Cooking_Recipe`에 Clone합니다.
+Git이 없는 새 PC에서는 GitHub에서 [setup.ps1](./setup.ps1)을 다운로드한 후 파일 내용을 검토하고 Windows PowerShell에서 실행합니다. 아래 예시는 다운로드 폴더에 저장한 경우입니다. 기존 프로젝트가 없으면 기본 경로인 `$HOME\Cooking_Recipe`에 Clone합니다. 별도의 Ubuntu 배포판을 설치할 필요는 없습니다. 관리자 권한 요청과 Docker Desktop 첫 실행 화면은 직접 확인하고, 재부팅이 필요한 경우 재시작 후 같은 명령으로 이어서 진행합니다.
 
 ```powershell
 Unblock-File "$HOME\Downloads\setup.ps1"
 powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File "$HOME\Downloads\setup.ps1"
 ```
 
-> **초기 설치** · WSL 설치, Docker Desktop 초기 설정, 관리자 권한 승인 또는 재부팅이 필요할 수 있습니다. 완료한 후 스크립트를 다시 실행하세요. 기존 Node.js가 버전 관리 도구로 설치되어 있거나 다른 상위 버전을 사용하는 경우 Node.js 26 환경을 선택한 뒤 다시 실행하세요. 기존 `.env` 파일이나 DB 볼륨을 자동으로 삭제하지 않습니다.
+> **초기 설치** · WSL 설치, Docker Desktop 초기 설정, 관리자 권한 승인 또는 재부팅이 필요할 수 있습니다. 완료한 후 스크립트를 다시 실행하세요. 기존 Node.js가 버전 관리 도구로 설치되어 있거나 다른 상위 버전을 사용하는 경우 Node.js 26 환경을 선택한 뒤 다시 실행하세요. 기존 `.env` 파일이나 DB 볼륨을 자동으로 삭제하지 않습니다. 대상 DB 볼륨이나 컨테이너는 존재하는데 `.env`가 없으면 새 비밀번호를 만들지 않고 중단하므로, 이전 계정의 `.env`를 복구한 후 다시 실행합니다.
 
 > **Java 환경변수** · 설치 모드(`All`, `Tools`, `Project`)에서는 새 터미널에서도 Gradle을 실행할 수 있도록 누락되거나 잘못된 `JAVA_HOME` 및 사용자 `PATH` 설정을 보완합니다. 다른 정상적인 JDK 설정은 덮어쓰지 않고 안내합니다. `Check` 모드는 영구 환경변수를 변경하지 않습니다. 설정을 수정한 후에는 PowerShell을 다시 열고 VS Code도 완전히 종료한 뒤 재실행하세요.
 
@@ -250,4 +251,12 @@ Windows 11 환경에서 개발 환경 구축 및 프로젝트 실행을 검증�
 - 신규 터미널에서 Java 환경변수 유지 확인
 - Spring Boot 및 React 개발 서버 실행 확인
 
-기존 개발 환경에서 자동화 스크립트의 재실행을 검증했으며, 개발 도구가 설치되지 않은 신규 PC에서의 전체 자동 설치 검증은 추후 진행할 예정입니다.
+신규 PC 또는 신규 사용자 검증 시 아래 순서로 확인합니다.
+
+1. 대상 Windows 사용자로 로그인한 후 다운로드한 스크립트를 기본 모드로 실행합니다.
+2. 관리자 권한 승인, Docker Desktop 약관 동의 또는 재부팅이 요청되면 완료한 뒤 같은 파일을 다시 실행합니다.
+3. 설치 완료 후 새 PowerShell에서 `git --version`, `node --version`, `java -version`, `docker compose version`을 확인합니다.
+4. 프로젝트 폴더의 `setup.ps1 -Mode Check`를 실행하고 DB 상태, SQL 응답 및 프론트엔드·백엔드 실행을 확인합니다.
+5. 기존 PC에서 반복 실행하여 기존 `.env`와 DB 볼륨이 보존되는지 확인합니다.
+
+기존 개발 환경에서 초기 자동화 스크립트의 재실행을 검증했습니다. 신규 계정의 PATH 복구 및 WinGet 자동 등록·복구 로직을 추가했으며, 개발 도구가 설치되지 않은 Windows 11 PC에서의 전체 자동 설치 검증은 별도로 진행해야 합니다.
