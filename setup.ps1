@@ -115,7 +115,12 @@ function Get-NativeResult {
     }
     # Java and WSL may write ordinary status messages to stderr.
     $ErrorActionPreference = 'Continue'
-    $output = & $Exe @Arguments 2>&1 | Out-String
+    $output = & $Exe @Arguments 2>&1 | ForEach-Object {
+        # Windows PowerShell wraps stderr in ErrorRecords, including ordinary
+        # version output from Java. Keep the message and actual process code.
+        if ($_ -is [System.Management.Automation.ErrorRecord]) { $_.Exception.Message }
+        else { [string]$_ }
+    } | Out-String
     $code = $LASTEXITCODE
     return [pscustomobject]@{ ExitCode = $code; Output = $output.Trim() }
 }
@@ -361,10 +366,96 @@ function Ensure-Wsl([bool]$Install) {
     }
     Write-Host '[OK] WSL available (version/status checks passed)'
 }
+function Ensure-DockerCompose {
+    $compose = Get-NativeResult 'docker.exe' @('compose','version')
+    if ($compose.ExitCode -eq 0) {
+        Write-Host $compose.Output
+        return
+    }
+    if ($Mode -eq 'Check') {
+        throw 'Docker Compose is not available. Run setup with -Mode Tools or -Mode Project to repair plugin discovery.'
+    }
+
+    # Docker Desktop may be installed for all users while its plugin directory
+    # was registered only for the old Windows user. Locate the bundled plugin.
+    $roots = @(
+        (Join-Path $env:ProgramFiles 'Docker\Docker')
+        (Join-Path $env:LOCALAPPDATA 'Programs\DockerDesktop')
+    )
+    $pluginDirs = @(
+        (Join-Path $env:ProgramFiles 'Docker\cli-plugins')
+        foreach ($root in $roots) {
+            Join-Path $root 'resources\cli-plugins'
+            Join-Path $root 'resources\bin'
+            Join-Path $root 'cli-plugins'
+        }
+    )
+    $pluginDir = $null
+    foreach ($dir in ($pluginDirs | Select-Object -Unique)) {
+        $plugin = Join-Path $dir 'docker-compose.exe'
+        if (-not (Test-Path -LiteralPath $plugin -PathType Leaf -ErrorAction SilentlyContinue)) { continue }
+        $metadata = Get-NativeResult $plugin @('docker-cli-plugin-metadata')
+        if ($metadata.ExitCode -ne 0) { continue }
+        try {
+            if (($metadata.Output | ConvertFrom-Json).SchemaVersion -eq '0.1.0') {
+                $pluginDir = $dir
+                break
+            }
+        } catch { continue }
+    }
+    if (-not $pluginDir) {
+        throw 'Docker Compose plugin was not found in Docker Desktop. Check or repair the existing Docker Desktop installation; do not delete database volumes.'
+    }
+
+    # The CLI's supported extra plugin directories setting lets Compose keep
+    # using the Desktop-managed binary rather than copying a stale executable.
+    $configDir = if ($env:DOCKER_CONFIG) {
+        [System.IO.Path]::GetFullPath($env:DOCKER_CONFIG)
+    } else {
+        Join-Path $HOME '.docker'
+    }
+    $configFile = Join-Path $configDir 'config.json'
+    $original = $null
+    if (Test-Path -LiteralPath $configFile -PathType Leaf) {
+        $original = [System.IO.File]::ReadAllText($configFile)
+        try { $config = $original | ConvertFrom-Json -ErrorAction Stop }
+        catch { throw 'Docker CLI config.json is not valid JSON. Review it locally before retrying; it was not modified.' }
+        if ($config -isnot [pscustomobject]) { throw 'Docker CLI config.json is not a JSON object. It was not modified.' }
+    } else {
+        $config = [pscustomobject]@{}
+    }
+    $dirs = @($config.cliPluginsExtraDirs | Where-Object { $_ })
+    if ($dirs -contains $pluginDir) {
+        throw 'The Docker Compose plugin directory is already registered but Compose failed. Check Docker Desktop or conflicting user plugins.'
+    }
+    $config | Add-Member -NotePropertyName cliPluginsExtraDirs -NotePropertyValue @($dirs + $pluginDir) -Force
+    if (-not (Test-Path -LiteralPath $configDir -PathType Container)) {
+        New-Item -ItemType Directory -Path $configDir -Force | Out-Null
+    }
+    $temp = Join-Path $configDir ("config.setup.{0}.tmp" -f [guid]::NewGuid().ToString('N'))
+    try {
+        $json = $config | ConvertTo-Json -Depth 100
+        [System.IO.File]::WriteAllText($temp, $json, (New-Object System.Text.UTF8Encoding($false)))
+        # Avoid overwriting changes another Docker process made concurrently.
+        if ($null -ne $original) {
+            if (-not (Test-Path -LiteralPath $configFile -PathType Leaf) -or
+                [System.IO.File]::ReadAllText($configFile) -cne $original) {
+                throw 'Docker CLI config changed during setup. Re-run setup after Docker Desktop is ready.'
+            }
+            [System.IO.File]::Replace($temp,$configFile,$null)
+        } else {
+            [System.IO.File]::Move($temp,$configFile)
+        }
+    } finally {
+        if (Test-Path -LiteralPath $temp) { Remove-Item -LiteralPath $temp -Force }
+    }
+    Write-Host "[OK] Registered bundled Docker Compose directory: $pluginDir"
+    Invoke-Checked 'docker.exe' @('compose','version')
+}
 function Ensure-Docker([bool]$Install, [bool]$StartEngine) {
     Ensure-Command 'docker.exe' 'Docker.DockerDesktop' $Install
     Invoke-Checked 'docker.exe' @('--version')
-    Invoke-Checked 'docker.exe' @('compose','version')
+    # First-run Docker Desktop may not register its CLI plugins until it starts.
     $engine = Get-NativeResult 'docker.exe' @('info','--format','{{.ServerVersion}}')
     if ($engine.ExitCode -ne 0 -and $StartEngine) {
         $desktop = @(
@@ -387,6 +478,7 @@ function Ensure-Docker([bool]$Install, [bool]$StartEngine) {
         throw 'Docker engine is not ready. Finish first-run prompts in Docker Desktop, select WSL 2 and Linux containers, or reboot if requested; then re-run setup.'
     }
     Write-Host "[OK] Docker engine $($engine.Output)"
+    Ensure-DockerCompose
 }
 function Check-Space {
     $driveName = $env:SystemDrive.TrimEnd(':')
