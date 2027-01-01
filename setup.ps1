@@ -8,6 +8,9 @@
     Tools:       check/install development tools only.
     Project:     use already installed tools to prepare the project and DB.
     Check:       check tool versions and Docker engine without installing.
+    Docker (default): use Docker Desktop and PostgreSQL in a container.
+    Local: use PostgreSQL 17 installed on Windows; no WSL or Docker required.
+    Local setup uses the default installer location, service name and port 5432.
     Supports a new Windows user or a clean Windows 11 PC with internet access.
     Re-run after a reboot or a failed step. Existing source files, .env and
     Docker volumes are not overwritten or deleted. npm ci reinstalls node_modules.
@@ -20,12 +23,16 @@
 .EXAMPLE
     .\setup.ps1 -Mode Check
 .EXAMPLE
+    .\setup.ps1 -DatabaseMode Local
+.EXAMPLE
     .\setup.ps1 -Mode Project -ProjectPath "C:\dev\Cooking_Recipe"
 #>
 [CmdletBinding()]
 param(
     [ValidateSet('All','Tools','Project','Check')]
     [string]$Mode = 'All',
+    [ValidateSet('Docker','Local')]
+    [string]$DatabaseMode = 'Docker',
     [string]$ProjectPath,
     [switch]$RepairDockerDesktop
 )
@@ -532,6 +539,235 @@ function Check-Space {
         throw 'Less than 10 GB is free on the system drive. Free space before continuing.'
     }
 }
+# Local PostgreSQL support: the application still uses localhost:5432.
+function Ensure-LocalPostgreSQL {
+    param([bool]$Install, [bool]$StartService)
+
+    $script:Psql17 = Join-Path $env:ProgramFiles 'PostgreSQL\17\bin\psql.exe'
+    $serviceName = 'postgresql-x64-17'
+    $service = Get-Service -Name $serviceName -ErrorAction SilentlyContinue
+    $psqlExists = Test-Path -LiteralPath $script:Psql17
+
+    if (-not $service -or -not $psqlExists) {
+        if ($service -or $psqlExists) {
+            throw 'Incomplete PostgreSQL installation detected.'
+        }
+        if (-not $Install) {
+            throw 'PostgreSQL 17 is missing. Run setup with -Mode All.'
+        }
+
+        Ensure-Winget
+        Write-Host 'Install PostgreSQL 17 using the default directory and port 5432.'
+        Invoke-Checked 'winget.exe' @(
+            'install',
+            '--id', 'PostgreSQL.PostgreSQL.17',
+            '-e',
+            '--source', 'winget',
+            '--interactive',
+            '--accept-package-agreements',
+            '--accept-source-agreements'
+        )
+        $service = Get-Service -Name $serviceName -ErrorAction SilentlyContinue
+    }
+
+    if (-not $service -or -not (Test-Path -LiteralPath $script:Psql17)) {
+        throw 'PostgreSQL 17 installation verification failed.'
+    }
+
+    if ($service.Status -ne 'Running') {
+        if (-not $StartService) {
+            throw 'PostgreSQL service is not running.'
+        }
+        try {
+            Start-Service -Name $serviceName -ErrorAction Stop
+        } catch {
+            throw 'Cannot start PostgreSQL. Check Windows service permissions.'
+        }
+    }
+
+    $version = Get-NativeResult $script:Psql17 @('--version')
+    if ($version.ExitCode -ne 0 -or $version.Output -notmatch '17\.') {
+        throw 'Expected PostgreSQL 17.'
+    }
+    Write-Host "[OK] $($version.Output)"
+    Write-Host '[OK] PostgreSQL service is running.'
+
+    $pgIsReady = Join-Path (Split-Path -Parent $script:Psql17) 'pg_isready.exe'
+    Invoke-Checked $pgIsReady @('-h','localhost','-p','5432')
+}
+
+function Invoke-LocalPsql {
+    param(
+        [string]$Database,
+        [string]$User,
+        [string]$Password,
+        [string]$Sql
+    )
+    $oldPassword = $env:PGPASSWORD
+    $oldEncoding = $env:PGCLIENTENCODING
+
+    try {
+        # Temporary credentials only. Never print SQL or passwords.
+        $env:PGPASSWORD = $Password
+        $env:PGCLIENTENCODING = 'UTF8'
+        $OutputEncoding = New-Object System.Text.UTF8Encoding($false)
+        $ErrorActionPreference = 'Continue'
+        $arguments = @(
+            '-X', '-q', '-A', '-t', '-w',
+            '-h', 'localhost',
+            '-p', '5432',
+            '-U', $User,
+            '-d', $Database,
+            '-v', 'ON_ERROR_STOP=1'
+        )
+
+        # SQL is sent through stdin rather than command-line arguments.
+        $output = $Sql | & $script:Psql17 @arguments 2>&1 | ForEach-Object {
+            if ($_ -is [System.Management.Automation.ErrorRecord]) { $_.Exception.Message }
+            else { [string]$_ }
+        } | Out-String
+        $code = $LASTEXITCODE
+        return [pscustomobject]@{ ExitCode = $code; Output = $output.Trim() }
+    } finally {
+        $env:PGPASSWORD = $oldPassword
+        $env:PGCLIENTENCODING = $oldEncoding
+    }
+}
+
+function Get-LocalDatabaseSettings {
+    if (-not (Test-Path -LiteralPath '.env')) {
+        return $null
+    }
+
+    $settings = @{}
+    foreach ($line in [System.IO.File]::ReadAllLines(
+        (Join-Path (Get-Location).Path '.env')
+    )) {
+        if ($line -match '^(DB_NAME|DB_USERNAME|DB_PASSWORD)=(.*)$') {
+            if ($settings.ContainsKey($Matches[1])) {
+                throw 'Duplicate database setting in .env.'
+            }
+            $settings[$Matches[1]] = $Matches[2]
+        }
+    }
+
+    if (
+        $settings['DB_NAME'] -ne 'cooking_recipe' -or
+        $settings['DB_USERNAME'] -ne 'recipe_user' -or
+        [string]::IsNullOrWhiteSpace($settings['DB_PASSWORD'])
+    ) {
+        throw 'Invalid database settings in .env.'
+    }
+    return [pscustomobject]$settings
+}
+
+function Test-LocalDatabase {
+    param([string]$Password)
+    $result = Invoke-LocalPsql -Database 'cooking_recipe' -User 'recipe_user' -Password $Password -Sql "SELECT current_database() || '|' || current_user;"
+    return (
+        $result.ExitCode -eq 0 -and
+        $result.Output -eq 'cooking_recipe|recipe_user'
+    )
+}
+
+function Prepare-LocalDatabase {
+    Write-Step 'Local PostgreSQL database setup'
+    $settings = Get-LocalDatabaseSettings
+
+    # Reuse an existing working database.
+    if ($settings -and (Test-LocalDatabase $settings.DB_PASSWORD)) {
+        Write-Host '[OK] Existing database and .env preserved.'
+        Write-Host '[OK] PostgreSQL connection verified.'
+        return
+    }
+
+    $hadEnv = $null -ne $settings
+    $securePassword = Read-Host 'Enter PostgreSQL postgres administrator password' -AsSecureString
+    $pointer = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($securePassword)
+
+    try {
+        $adminPassword = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($pointer)
+        $stateSql = @'
+SELECT
+    CASE WHEN EXISTS (
+        SELECT 1 FROM pg_roles WHERE rolname = 'recipe_user'
+    ) THEN '1' ELSE '0' END
+    || '|' ||
+    CASE WHEN EXISTS (
+        SELECT 1 FROM pg_database WHERE datname = 'cooking_recipe'
+    ) THEN '1' ELSE '0' END;
+'@
+
+        $state = Invoke-LocalPsql -Database 'postgres' -User 'postgres' -Password $adminPassword -Sql $stateSql
+        if (
+            $state.ExitCode -ne 0 -or
+            $state.Output -notmatch '^[01]\|[01]$'
+        ) {
+            throw 'Cannot authenticate as postgres or inspect database state.'
+        }
+
+        $parts = $state.Output -split '\|'
+        $roleExists = $parts[0] -eq '1'
+        $dbExists = $parts[1] -eq '1'
+
+        # Never replace an unknown existing database or password.
+        if (-not $hadEnv -and ($roleExists -or $dbExists)) {
+            throw 'Existing database or role found. Restore the original .env.'
+        }
+        if ($dbExists) {
+            throw 'Database already exists but connection failed. Check .env.'
+        }
+
+        if (-not $hadEnv) {
+            $dbPassword = [guid]::NewGuid().ToString('N')
+            $content = @"
+DB_NAME=cooking_recipe
+DB_USERNAME=recipe_user
+DB_PASSWORD=$dbPassword
+"@
+            New-Item -ItemType File -Path '.env' -Value $content | Out-Null
+            Write-Host '[OK] Created .env with generated password.'
+            $settings = Get-LocalDatabaseSettings
+        }
+
+        $dbPassword = $settings.DB_PASSWORD
+        if (-not $roleExists) {
+            # Escape single quotes before constructing the SQL literal.
+            $escapedPassword = $dbPassword.Replace("'", "''")
+            $createRoleSql = @"
+SET standard_conforming_strings = on;
+CREATE ROLE recipe_user WITH LOGIN PASSWORD '$escapedPassword';
+"@
+
+            $result = Invoke-LocalPsql -Database 'postgres' -User 'postgres' -Password $adminPassword -Sql $createRoleSql
+            if ($result.ExitCode -ne 0) {
+                throw 'Failed to create recipe_user.'
+            }
+            Write-Host '[OK] Created recipe_user.'
+        } else {
+            # Resume a partial setup only if the existing password is valid.
+            $login = Invoke-LocalPsql -Database 'postgres' -User 'recipe_user' -Password $dbPassword -Sql 'SELECT current_user;'
+            if ($login.ExitCode -ne 0 -or $login.Output -ne 'recipe_user') {
+                throw 'Existing recipe_user password does not match .env.'
+            }
+        }
+
+        $result = Invoke-LocalPsql -Database 'postgres' -User 'postgres' -Password $adminPassword -Sql 'CREATE DATABASE cooking_recipe OWNER recipe_user;'
+        if ($result.ExitCode -ne 0) {
+            throw 'Failed to create cooking_recipe database.'
+        }
+        Write-Host '[OK] Created cooking_recipe database.'
+
+        if (-not (Test-LocalDatabase $dbPassword)) {
+            throw 'Local database connection verification failed.'
+        }
+        Write-Host '[OK] Local PostgreSQL connection verified.'
+    } finally {
+        [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($pointer)
+        $adminPassword = $null
+    }
+}
+
 function Prepare-Project {
     if (-not (Test-Path -LiteralPath $ProjectPath)) {
         Write-Step 'Clone project'
@@ -569,6 +805,10 @@ function Prepare-Project {
         Write-Step 'Database environment file'
         # Check ignore rules before creating a secret-bearing file.
         Invoke-Checked 'git.exe' @('check-ignore','.env')
+        if ($DatabaseMode -eq 'Local') {
+            Prepare-LocalDatabase
+            return
+        }
         if (-not (Test-Path -LiteralPath '.env')) {
             # Do not generate a new password over an existing database.
             # Use only the public template when resolving the Compose volume name.
@@ -629,7 +869,7 @@ try {
     Start-Transcript -Path $logPath | Out-Null
     $transcriptStarted = $true
     Refresh-Path
-    Write-Step "Cooking_Recipe setup - $Mode"
+    Write-Step "Cooking_Recipe setup - $Mode / $DatabaseMode"
     Write-Host "Windows user: $env:USERNAME"
     Write-Host "Project: $ProjectPath"
     Check-Space
@@ -646,11 +886,16 @@ try {
     Write-Step 'Java JDK 21'
     Ensure-Java $installTools
 
-    Write-Step 'WSL 2'
-    Ensure-Wsl $installTools
+    if ($DatabaseMode -eq 'Docker') {
+        Write-Step 'WSL 2'
+        Ensure-Wsl $installTools
 
-    Write-Step 'Docker Desktop and Compose'
-    Ensure-Docker $installTools $startDocker
+        Write-Step 'Docker Desktop and Compose'
+        Ensure-Docker $installTools $startDocker
+    } else {
+        Write-Step 'Local PostgreSQL 17'
+        Ensure-LocalPostgreSQL $installTools ($Mode -ne 'Check')
+    }
 
     Write-Step 'Visual Studio Code'
     if ($installTools) {
