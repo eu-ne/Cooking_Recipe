@@ -8,8 +8,10 @@
     Tools:       check/install development tools only.
     Project:     use already installed tools to prepare the project and DB.
     Check:       check tool versions and Docker engine without installing.
+    Supports a new Windows user or a clean Windows 11 PC with internet access.
     Re-run after a reboot or a failed step. Existing source files, .env and
     Docker volumes are not overwritten or deleted. npm ci reinstalls node_modules.
+    Missing WinGet is registered/repaired when an installation is required.
     The script does not start Spring Boot or Vite, push Git commits, or reboot.
 .EXAMPLE
     .\setup.ps1
@@ -56,6 +58,56 @@ function Refresh-Path {
     $env:Path = ((@($machinePath,$userPath,$env:Path) -join ';') -split ';' |
         Where-Object { $_ } | Select-Object -Unique) -join ';'
 }
+# Recover executable discovery after changing Windows accounts or after
+# installers that have not refreshed the current terminal's PATH.
+function Get-KnownToolPaths([string]$Name) {
+    $pf = $env:ProgramFiles
+    $local = $env:LOCALAPPDATA
+    switch ($Name) {
+        'winget.exe' { Join-Path $local 'Microsoft\WindowsApps\winget.exe' }
+        'git.exe' {
+            Join-Path $pf 'Git\cmd\git.exe'
+            Join-Path $local 'Programs\Git\cmd\git.exe'
+        }
+        'node.exe' {
+            Join-Path $pf 'nodejs\node.exe'
+            Join-Path $local 'Programs\nodejs\node.exe'
+        }
+        'npm.cmd' {
+            Join-Path $pf 'nodejs\npm.cmd'
+            Join-Path $local 'Programs\nodejs\npm.cmd'
+        }
+        'docker.exe' {
+            Join-Path $pf 'Docker\Docker\resources\bin\docker.exe'
+            Join-Path $local 'Programs\DockerDesktop\resources\bin\docker.exe'
+        }
+        'code.cmd' {
+            Join-Path $local 'Programs\Microsoft VS Code\bin\code.cmd'
+            Join-Path $pf 'Microsoft VS Code\bin\code.cmd'
+        }
+    }
+}
+function Repair-ToolPath([string]$Name) {
+    if (Test-Tool $Name) { return }
+    foreach ($candidate in @(Get-KnownToolPaths $Name)) {
+        if (-not (Test-Path -LiteralPath $candidate -PathType Leaf -ErrorAction SilentlyContinue)) { continue }
+        $dir = Split-Path -Parent $candidate
+        $env:Path = "$dir;$env:Path"
+        if (-not (Test-Tool $Name)) { continue }
+        if ($Mode -ne 'Check') {
+            $userPath = [Environment]::GetEnvironmentVariable('Path','User')
+            $machinePath = [Environment]::GetEnvironmentVariable('Path','Machine')
+            $entries = ((@($machinePath,$userPath) -join ';') -split ';') |
+                ForEach-Object { [Environment]::ExpandEnvironmentVariables($_).Trim().Trim('"').TrimEnd('\') }
+            if ($entries -notcontains $dir.TrimEnd('\')) {
+                $newPath = (@($userPath,$dir) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }) -join ';'
+                [Environment]::SetEnvironmentVariable('Path',$newPath,'User')
+            }
+        }
+        Write-Host "[OK] Found $Name at $candidate"
+        return
+    }
+}
 function Get-NativeResult {
     param([string]$Exe, [string[]]$Arguments = @())
     if (-not (Test-Tool $Exe)) {
@@ -79,11 +131,43 @@ function Invoke-Checked {
         throw "$Exe failed with exit code $code. Fix this step, then re-run setup."
     }
 }
+# WinGet may not yet be registered for a newly created Windows account.
+# If App Installer is absent, use Microsoft's documented repair module.
+function Ensure-Winget {
+    Repair-ToolPath 'winget.exe'
+    if ((Get-NativeResult 'winget.exe' @('--version')).ExitCode -eq 0) { return }
+    Write-Step 'Register WinGet for current user'
+    try {
+        Add-AppxPackage -RegisterByFamilyName -MainPackage Microsoft.DesktopAppInstaller_8wekyb3d8bbwe -ErrorAction Stop
+    } catch {
+        Write-Warning 'App Installer registration was not available; trying WinGet repair.'
+    }
+    Refresh-Path
+    Repair-ToolPath 'winget.exe'
+    if ((Get-NativeResult 'winget.exe' @('--version')).ExitCode -eq 0) { return }
+
+    Write-Step 'Bootstrap WinGet'
+    $oldProtocol = [Net.ServicePointManager]::SecurityProtocol
+    try {
+        [Net.ServicePointManager]::SecurityProtocol = $oldProtocol -bor [Net.SecurityProtocolType]::Tls12
+        Install-PackageProvider -Name NuGet -Scope CurrentUser -Force | Out-Null
+        Install-Module -Name Microsoft.WinGet.Client -Scope CurrentUser -Repository PSGallery -Force -ErrorAction Stop
+        Import-Module Microsoft.WinGet.Client -ErrorAction Stop
+        Repair-WinGetPackageManager -Force -Latest -ErrorAction Stop | Out-Null
+    } catch {
+        throw 'WinGet repair failed. Install or update Microsoft App Installer from Microsoft Store, open a new PowerShell, and re-run setup.'
+    } finally {
+        [Net.ServicePointManager]::SecurityProtocol = $oldProtocol
+    }
+    Refresh-Path
+    Repair-ToolPath 'winget.exe'
+    if ((Get-NativeResult 'winget.exe' @('--version')).ExitCode -ne 0) {
+        throw 'WinGet is not ready. Reopen PowerShell after App Installer registration and re-run setup.'
+    }
+}
 function Install-WingetPackage {
     param([string]$Id, [string]$Version)
-    if (-not (Test-Tool 'winget.exe')) {
-        throw 'winget is not available. Install/update Microsoft App Installer and re-run.'
-    }
+    Ensure-Winget
     $installArgs = @('install','--id',$Id,'-e','--source','winget',
         '--accept-package-agreements','--accept-source-agreements')
     if ($Version) { $installArgs += @('--version',$Version) }
@@ -92,9 +176,11 @@ function Install-WingetPackage {
 }
 function Ensure-Command {
     param([string]$Name, [string]$PackageId, [bool]$Install)
+    Repair-ToolPath $Name
     if (-not (Test-Tool $Name)) {
         if (-not $Install) { throw "$Name is missing. Run setup with -Mode Tools first." }
         Install-WingetPackage $PackageId
+        Repair-ToolPath $Name
     }
     if (-not (Test-Tool $Name)) {
         throw "$Name is not on PATH yet. Open a new PowerShell window and re-run."
@@ -102,6 +188,7 @@ function Ensure-Command {
     Write-Host "[OK] $Name"
 }
 function Ensure-Node([bool]$Install) {
+    Repair-ToolPath 'node.exe'
     $result = Get-NativeResult 'node.exe' @('--version')
     $major = -1
     if ($result.ExitCode -eq 0 -and $result.Output -match '^v(\d+)\.') {
@@ -117,7 +204,9 @@ function Ensure-Node([bool]$Install) {
         # The tested version can replace the older MSI-managed Node.js 20.
         # Do not uninstall old versions automatically.
         Install-WingetPackage 'OpenJS.NodeJS.LTS' $NodeInstallVersion
+        Repair-ToolPath 'node.exe'
     }
+    Repair-ToolPath 'npm.cmd'
     $result = Get-NativeResult 'node.exe' @('--version')
     if ($result.ExitCode -ne 0 -or $result.Output -notmatch "^v$NodeMajor\.") {
         throw "Expected Node.js $NodeMajor, found $($result.Output). Open a new PowerShell window and re-run."
@@ -248,10 +337,20 @@ function Ensure-Wsl([bool]$Install) {
         }
         throw 'WSL setup requested. Restart Windows if needed, then run this file again.'
     }
-    # Capturing localized WSL output on Windows PowerShell 5.1 can corrupt
-    # Korean text. Validate exit codes above; display an ASCII summary instead.
+    # WSL 2.1.5+ is required by Docker Desktop's WSL 2 backend.
+    # Do not require a separate Ubuntu or other Linux distribution.
     if ($version.Output -match '\b\d+\.\d+\.\d+(?:\.\d+)?\b') {
-        Write-Host "WSL version: $($Matches[0])"
+        $wslVersion = [version]$Matches[0]
+        Write-Host "WSL version: $wslVersion"
+        if ($wslVersion -lt [version]'2.1.5') {
+            if (-not $Install) { throw 'WSL is too old for Docker Desktop. Run setup with -Mode Tools.' }
+            Write-Host 'Updating WSL; administrator approval or a reboot may be required.'
+            $process = Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\wsl.exe') -ArgumentList @('--update') -Verb RunAs -Wait -PassThru
+            if ($process.ExitCode -notin @(0,3010,1641)) {
+                throw "WSL update failed with exit code $($process.ExitCode)."
+            }
+            throw 'WSL update requested. Restart Windows if needed, then re-run setup.'
+        }
     }
     if ($Install) {
         $defaultVersion = Get-NativeResult 'wsl.exe' @('--set-default-version','2')
@@ -268,21 +367,24 @@ function Ensure-Docker([bool]$Install, [bool]$StartEngine) {
     Invoke-Checked 'docker.exe' @('compose','version')
     $engine = Get-NativeResult 'docker.exe' @('info','--format','{{.ServerVersion}}')
     if ($engine.ExitCode -ne 0 -and $StartEngine) {
-        $desktop = Join-Path $env:ProgramFiles 'Docker\Docker\Docker Desktop.exe'
-        if (Test-Path -LiteralPath $desktop) {
+        $desktop = @(
+            (Join-Path $env:ProgramFiles 'Docker\Docker\Docker Desktop.exe')
+            (Join-Path $env:LOCALAPPDATA 'Programs\DockerDesktop\Docker Desktop.exe')
+        ) | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+        if ($desktop) {
             Write-Host 'Opening Docker Desktop. Complete any first-run prompts.'
             Start-Process -FilePath $desktop
         } else {
             Write-Host 'Open Docker Desktop manually.'
         }
-        for ($i = 0; $i -lt 24; $i++) {
+        for ($i = 0; $i -lt 60; $i++) {
             Start-Sleep -Seconds 5
             $engine = Get-NativeResult 'docker.exe' @('info','--format','{{.ServerVersion}}')
             if ($engine.ExitCode -eq 0) { break }
         }
     }
     if ($engine.ExitCode -ne 0) {
-        throw 'Docker engine is not ready. Finish Docker Desktop setup (or reboot), then re-run.'
+        throw 'Docker engine is not ready. Finish first-run prompts in Docker Desktop, select WSL 2 and Linux containers, or reboot if requested; then re-run setup.'
     }
     Write-Host "[OK] Docker engine $($engine.Output)"
 }
@@ -336,6 +438,25 @@ function Prepare-Project {
         # Check ignore rules before creating a secret-bearing file.
         Invoke-Checked 'git.exe' @('check-ignore','.env')
         if (-not (Test-Path -LiteralPath '.env')) {
+            # Do not generate a new password over an existing database.
+            # Use only the public template when resolving the Compose volume name.
+            $config = Get-NativeResult 'docker.exe' @('compose','--env-file','.env.example','config','--format','json')
+            if ($config.ExitCode -ne 0) { throw 'Could not resolve Compose database configuration.' }
+            try {
+                $volumeName = ($config.Output | ConvertFrom-Json).volumes.postgres_data.name
+            } catch {
+                throw 'Could not identify the database volume; no .env was created.'
+            }
+            if (-not $volumeName) { throw 'Could not identify the database volume; no .env was created.' }
+            $volumes = Get-NativeResult 'docker.exe' @('volume','ls','--format','{{.Name}}')
+            $containers = Get-NativeResult 'docker.exe' @('ps','-a','--format','{{.Names}}')
+            if ($volumes.ExitCode -ne 0 -or $containers.ExitCode -ne 0) {
+                throw 'Could not check existing database data; no .env was created.'
+            }
+            if (($volumes.Output -split '\r?\n') -contains $volumeName -or
+                ($containers.Output -split '\r?\n') -contains 'cooking-recipe-db') {
+                throw 'Existing database data detected but .env is missing. Restore the original .env before re-running; no database data was changed.'
+            }
             $example = Get-Content -LiteralPath '.env.example'
             if (-not ($example -match '^DB_PASSWORD=')) {
                 throw '.env.example does not contain DB_PASSWORD. Review the template.'
@@ -377,6 +498,8 @@ try {
     $transcriptStarted = $true
     Refresh-Path
     Write-Step "Cooking_Recipe setup - $Mode"
+    Write-Host "Windows user: $env:USERNAME"
+    Write-Host "Project: $ProjectPath"
     Check-Space
     $installTools = $Mode -in @('All','Tools')
     $startDocker = $Mode -ne 'Check'
@@ -400,10 +523,13 @@ try {
     Write-Step 'Visual Studio Code'
     if ($installTools) {
         Ensure-Command 'code.cmd' 'Microsoft.VisualStudioCode' $true
-    } elseif (Test-Tool 'code.cmd') {
-        Write-Host '[OK] VS Code CLI'
     } else {
-        Write-Warning 'VS Code CLI not found; it is optional for project execution.'
+        Repair-ToolPath 'code.cmd'
+        if (Test-Tool 'code.cmd') {
+            Write-Host '[OK] VS Code CLI'
+        } else {
+            Write-Warning 'VS Code CLI not found; it is optional for project execution.'
+        }
     }
 
     if ($Mode -in @('All','Project')) {
