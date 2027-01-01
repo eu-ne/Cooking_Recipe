@@ -201,6 +201,8 @@ Set-Location "$HOME\Cooking_Recipe\backend"
 
 ### Docker 연결 오류 또는 DB 시작 실패
 
+새로운 Windows 계정에서는 Docker Desktop의 최초 실행 전 `docker compose`가 인식되지 않을 수 있습니다. `setup.ps1`은 Desktop을 먼저 실행한 다음 Compose를 확인하며, 필요한 경우 기존에 설치된 Compose 플러그인 경로를 사용자 Docker CLI 설정에 추가합니다. 기존 설정과 DB 볼륨은 유지합니다. 플러그인 파일을 찾지 못하는 경우 Docker Desktop의 설치 상태를 확인합니다.
+
 Docker Desktop이 실행 중인지 확인하고 최근 로그를 읽습니다.
 
 ```powershell
