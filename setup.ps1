@@ -12,6 +12,8 @@
     Re-run after a reboot or a failed step. Existing source files, .env and
     Docker volumes are not overwritten or deleted. npm ci reinstalls node_modules.
     Missing WinGet is registered/repaired when an installation is required.
+    -RepairDockerDesktop explicitly allows an installer run if Desktop files
+    exist without Windows registry registration. No uninstall is performed.
     The script does not start Spring Boot or Vite, push Git commits, or reboot.
 .EXAMPLE
     .\setup.ps1
@@ -24,7 +26,8 @@
 param(
     [ValidateSet('All','Tools','Project','Check')]
     [string]$Mode = 'All',
-    [string]$ProjectPath
+    [string]$ProjectPath,
+    [switch]$RepairDockerDesktop
 )
 
 $ErrorActionPreference = 'Stop'
@@ -452,16 +455,50 @@ function Ensure-DockerCompose {
     Write-Host "[OK] Registered bundled Docker Compose directory: $pluginDir"
     Invoke-Checked 'docker.exe' @('compose','version')
 }
+function Test-DockerDesktopRegistration([string]$Scope = 'Any') {
+    $hives = switch ($Scope) {
+        'Machine' { 'HKLM:' }
+        'User' { 'HKCU:' }
+        default { 'HKLM:'; 'HKCU:' }
+    }
+    foreach ($hive in $hives) {
+        foreach ($key in @(
+            "$hive\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Docker Desktop",
+            "$hive\SOFTWARE\Docker Inc.\Docker Desktop"
+        )) {
+            if (Test-Path -LiteralPath $key -ErrorAction SilentlyContinue) { return $true }
+        }
+    }
+    return $false
+}
+function Get-DockerDesktopPath {
+    $machine = Join-Path $env:ProgramFiles 'Docker\Docker\Docker Desktop.exe'
+    $user = Join-Path $env:LOCALAPPDATA 'Programs\DockerDesktop\Docker Desktop.exe'
+    $candidates = if (Test-DockerDesktopRegistration 'User') { @($user,$machine) } else { @($machine,$user) }
+    $candidates | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+}
 function Ensure-Docker([bool]$Install, [bool]$StartEngine) {
     Ensure-Command 'docker.exe' 'Docker.DockerDesktop' $Install
     Invoke-Checked 'docker.exe' @('--version')
     # First-run Docker Desktop may not register its CLI plugins until it starts.
     $engine = Get-NativeResult 'docker.exe' @('info','--format','{{.ServerVersion}}')
+    $desktop = Get-DockerDesktopPath
+    if ($engine.ExitCode -ne 0 -and $desktop -and -not (Test-DockerDesktopRegistration)) {
+        # A previous installation can leave binaries without registry keys.
+        # Running Desktop directly then fails before WSL/Compose initialize.
+        if (-not ($Install -and $RepairDockerDesktop)) {
+            throw 'Docker Desktop files exist but Windows installation registration is missing. Back up important Docker data, then re-run setup with -RepairDockerDesktop in All or Tools mode. No uninstall or volume deletion is performed.'
+        }
+        Write-Step 'Restore Docker Desktop installation registration'
+        Install-WingetPackage 'Docker.DockerDesktop'
+        Repair-ToolPath 'docker.exe'
+        if (-not (Test-DockerDesktopRegistration)) {
+            throw 'Docker Desktop installation registration is still missing. Review the installer result; no uninstall was attempted.'
+        }
+        $desktop = Get-DockerDesktopPath
+        $engine = Get-NativeResult 'docker.exe' @('info','--format','{{.ServerVersion}}')
+    }
     if ($engine.ExitCode -ne 0 -and $StartEngine) {
-        $desktop = @(
-            (Join-Path $env:ProgramFiles 'Docker\Docker\Docker Desktop.exe')
-            (Join-Path $env:LOCALAPPDATA 'Programs\DockerDesktop\Docker Desktop.exe')
-        ) | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
         if ($desktop) {
             Write-Host 'Opening Docker Desktop. Complete any first-run prompts.'
             Start-Process -FilePath $desktop
@@ -472,6 +509,9 @@ function Ensure-Docker([bool]$Install, [bool]$StartEngine) {
             Start-Sleep -Seconds 5
             $engine = Get-NativeResult 'docker.exe' @('info','--format','{{.ServerVersion}}')
             if ($engine.ExitCode -eq 0) { break }
+            if (($i + 1) % 6 -eq 0) {
+                Write-Host "Waiting for Docker Engine... $((($i + 1) * 5)) seconds (complete any Desktop prompts)"
+            }
         }
     }
     if ($engine.ExitCode -ne 0) {
